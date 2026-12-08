@@ -83,7 +83,13 @@ jobs:
           if-no-files-found: warn
 
   e2e-tests:
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest: that label rolled to Ubuntu 26.04, and
+    # @playwright/test 1.58.2 refuses to install chromium there
+    # ("Playwright does not support chromium on ubuntu26.04-x64") — its browser
+    # registry only knows distros up to ubuntu24.04. Playwright 1.65+ knows
+    # ubuntu26.04, so this pin comes off with that upgrade. The other jobs are
+    # fine on 26.04 and deliberately left on ubuntu-latest.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4

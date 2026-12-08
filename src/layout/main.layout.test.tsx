@@ -151,3 +151,98 @@ describe("MainLayout render gate", () => {
     expect(shellHost).toHaveStyle({ width: "100%", height: "100%" });
   });
 });
+
+describe("MainLayout skip link", () => {
+  beforeEach(() => {
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: vi.fn().mockReturnValue({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    });
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    vi.doUnmock("./mainLayoutMath");
+  });
+
+  const mockDims = (rows: number, cols: number) =>
+    vi.doMock("./mainLayoutMath", async () => {
+      const actual =
+        await vi.importActual<typeof import("./mainLayoutMath")>(
+          "./mainLayoutMath",
+        );
+
+      return {
+        ...actual,
+        calculateTileSize: vi.fn(() => 50),
+        calculateDims: vi.fn(() => ({ rows, cols })),
+      };
+    });
+
+  test("<main> is a focusable skip target", async () => {
+    mockDims(8, 12);
+    const { MainLayout } = await import("./main.layout");
+
+    const { container } = render(
+      <MainLayout>
+        <div />
+      </MainLayout>,
+    );
+
+    const main = container.querySelector("main")!;
+    expect(main.id).toBe("main-content");
+    // Without tabIndex the fragment only moves the sequential-focus start point;
+    // focus itself stays where it was, so the link looks broken to a screen reader.
+    expect(main.getAttribute("tabindex")).toBe("-1");
+  });
+
+  /**
+   * Outside <main>, and before it. <main> is h-dvh, overflow:hidden and centred,
+   * so a child would be clipped and would shift the centring — and both
+   * tests/grid-coverage.spec.ts and the render-gate case above take `main > div`
+   * to be the grid host.
+   */
+  test("renders before <main>, not inside it", async () => {
+    mockDims(8, 12);
+    const { MainLayout } = await import("./main.layout");
+
+    const { container } = render(
+      <MainLayout>
+        <div />
+      </MainLayout>,
+    );
+
+    const link = screen.getByRole("link", { name: "Skip to main content" });
+    expect(link).toHaveAttribute("href", "#main-content");
+    expect(link.closest("main")).toBeNull();
+
+    const main = container.querySelector("main")!;
+    expect(
+      link.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  // The grid gate hides the children, not the shell. A viewport too small to
+  // compute a grid is exactly when a keyboard visitor still needs the link.
+  test("is present even when no grid size could be computed", async () => {
+    mockDims(0, 0);
+    const { MainLayout } = await import("./main.layout");
+
+    render(
+      <MainLayout>
+        <div>child-content</div>
+      </MainLayout>,
+    );
+
+    expect(screen.queryByText("child-content")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Skip to main content" }),
+    ).toBeInTheDocument();
+  });
+});

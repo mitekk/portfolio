@@ -3,9 +3,9 @@ import { expect, test } from "@playwright/test";
 /**
  * These cases assert on the raw bytes of the react-snap output in `dist/`, served by
  * `vite preview`. They deliberately use `request.get` rather than `page.goto`: once the
- * client bundle boots it replaces `#root` and react-helmet-async rewrites `<head>`, so
- * anything read off a rendered page says nothing about what a crawler or a first paint
- * actually receives.
+ * client bundle boots it replaces `#root`, and React takes the prerendered `<head>`
+ * tags over (see src/seo/prerenderedHead.ts), so anything read off a rendered page
+ * says nothing about what a crawler or a first paint actually receives.
  */
 test.describe("prerendered home page", () => {
   test("ships crawlable markup: a title, a #root and both JSON-LD blocks", async ({
@@ -22,6 +22,23 @@ test.describe("prerendered home page", () => {
     expect(html).toContain('id="root"');
     expect(html.match(/application\/ld\+json/g) ?? []).toHaveLength(2);
     expect(html.match(/<h1[\s>]/g) ?? []).toHaveLength(1);
+  });
+
+  // Prerendered, not mounted: a keyboard visitor who arrives before the bundle boots
+  // still gets the skip link, and a crawler sees the landmark it points at.
+  test("ships the skip link and its target in the raw HTML", async ({
+    request,
+  }) => {
+    const html = await (await request.get("/")).text();
+
+    expect(html).toContain('href="#main-content"');
+    expect(html).toContain("Skip to main content");
+    expect(html).toMatch(/<main[^>]+id="main-content"/);
+
+    // Before <main>, or it is not a skip link.
+    expect(html.indexOf('href="#main-content"')).toBeLessThan(
+      html.indexOf("<main"),
+    );
   });
 
   test("is small, because the decorative grid is not baked into it", async ({

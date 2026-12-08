@@ -55,7 +55,23 @@ export function MainLayout({ children }: MainLayoutProps) {
 
   return (
     <LayoutContext.Provider value={{ dims, gridSize, tileSize }}>
+      {/*
+        Outside <main>, and first: <main> is h-dvh, overflow:hidden and centred, so a
+        child would be clipped and would shift the centring — and `main > div` is the
+        grid host that tests/grid-coverage.spec.ts and main.layout.test.tsx both pin.
+        Nothing precedes #root in the body, so this is still the first focusable
+        element on the page. Deliberately not gated on `gridSize`: a viewport too
+        small to compute a grid is exactly when a keyboard visitor still needs it.
+      */}
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
       <main
+        id="main-content"
+        // The landmark, not a per-route scroll container: those remount on
+        // `key={location.pathname}` and differ per route. tabIndex -1 so focus
+        // actually lands here, rather than only moving the sequential-focus start.
+        tabIndex={-1}
         style={{
           maxWidth: `${MAX_WIDTH}px`,
           width: "100%",
