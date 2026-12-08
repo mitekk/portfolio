@@ -1,28 +1,33 @@
 import { expect, test, type Page } from "@playwright/test";
 
+/**
+ * Exact counts, not `.first()`. Reading through `.first()` is what let two of every
+ * SEO tag ship unnoticed: SeoHead's output was appended on top of the prerendered
+ * copy on every client mount. This suite runs against the dev server, which has no
+ * prerendered head to collide with, so one-ness here is the weaker half of the
+ * guard — tests/prerender/head-dedupe.spec.ts is the half that sees the real build.
+ */
 async function assertBaseSeo(page: Page) {
   await page.waitForFunction(() => document.title.trim().length > 0);
 
   const title = await page.title();
   expect(title.trim().length).toBeGreaterThan(0);
+  await expect(page.locator("head title")).toHaveCount(1);
 
-  const description = await page
-    .locator('meta[name="description"]')
-    .first()
-    .getAttribute("content");
+  const descriptions = page.locator('meta[name="description"]');
+  await expect(descriptions).toHaveCount(1);
+  const description = await descriptions.getAttribute("content");
   expect(description?.trim().length ?? 0).toBeGreaterThan(0);
 
-  const canonicalHref = await page
-    .locator('link[rel="canonical"]')
-    .first()
-    .getAttribute("href");
+  const canonicals = page.locator('link[rel="canonical"]');
+  await expect(canonicals).toHaveCount(1);
+  const canonicalHref = await canonicals.getAttribute("href");
   expect(canonicalHref?.trim().length ?? 0).toBeGreaterThan(0);
 
   for (const property of ["og:title", "og:description", "og:url", "og:image"]) {
-    const value = await page
-      .locator(`meta[property="${property}"]`)
-      .first()
-      .getAttribute("content");
+    const metas = page.locator(`meta[property="${property}"]`);
+    await expect(metas).toHaveCount(1);
+    const value = await metas.getAttribute("content");
 
     expect(value?.trim().length ?? 0).toBeGreaterThan(0);
   }

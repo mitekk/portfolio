@@ -82,6 +82,7 @@ flowchart LR
 ├── public/            # CV PDF, share cards, icons, robots.txt, sitemap.xml
 ├── docs/              # performance baseline + working specs/plans
 ├── nginx.conf         # production serving (caching, inline CV)
+├── nginx-security-headers.conf  # security headers, included per location
 └── Dockerfile         # build → static → Nginx image
 ```
 
@@ -141,8 +142,29 @@ Lighthouse CI gates performance, accessibility, best-practices, and SEO scores �
 
 `npm run build` outputs prerendered static HTML to `dist/`. The [`Dockerfile`](Dockerfile) builds
 that in a `node:22-alpine` stage and serves it from `nginx:alpine` using
-[`nginx.conf`](nginx.conf) (gzip, long-lived asset caching, the CV served inline). Deployed to
+[`nginx.conf`](nginx.conf) (long-lived asset caching, the CV served inline). Deployed to
 **[profile.mitya.dev](https://profile.mitya.dev/)**.
+
+Responses are not compressed at the origin: it is only ever reached through the Cloudflare
+proxy, which applies Brotli at the edge — when Nginx gzipped, Cloudflare cached and replayed
+that gzip instead.
+
+### Security headers and the CSP
+
+[`nginx-security-headers.conf`](nginx-security-headers.conf) holds HSTS, `X-Frame-Options`,
+`X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy` and the Cross-Origin-\*
+policies. `nginx.conf` includes it in the `server` block **and in every location**, because
+Nginx discards inherited `add_header` directives in any block that declares one of its own —
+and each location declares a `Cache-Control`. A new location without the include ships
+unprotected.
+
+The **Content-Security-Policy is the exception**: it is generated at build time and shipped as
+a `<meta http-equiv>`, injected per route by
+[`scripts/prerender.cjs`](scripts/prerender.cjs) with a SHA-256 hash for each inline script
+(the theme bootstrap, plus that route's JSON-LD blocks). It lives in the HTML rather than in
+Nginx so that CI can actually see it — Lighthouse and the Playwright `prerendered` project both
+run against `vite preview`, so a header-only policy would ship untested, and one wrong
+directive is a blank production page. `tests/prerender/csp.spec.ts` fails on any violation.
 
 ## Docs & decisions
 

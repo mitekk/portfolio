@@ -4,6 +4,7 @@ import { HelmetProvider } from "react-helmet-async";
 import App from "./App.tsx";
 import { initAnalytics } from "./services/analytics/initAnalytics.ts";
 import { preloadRoute } from "./routes.tsx";
+import { removePrerenderedHeadTags } from "./seo/prerenderedHead.ts";
 import "./index.css";
 
 initAnalytics();
@@ -23,6 +24,13 @@ const mount = () => {
   } catch {
     // Blocked storage: nothing was ever written.
   }
+
+  // Immediately before the render, never after: React re-creates the whole SEO set
+  // in its first commit, so dropping the prerendered copies first is a sub-frame
+  // gap, while dropping them afterwards would match React's own new tags too.
+  // Inside mount() rather than at module scope, so the recoverOrKeepServerMarkup
+  // path — where React never renders — leaves the prerendered head intact.
+  removePrerenderedHeadTags();
 
   createRoot(document.getElementById("root")!).render(
     <HelmetProvider>

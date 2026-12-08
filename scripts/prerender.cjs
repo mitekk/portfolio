@@ -1,5 +1,6 @@
 const { run } = require("react-snap");
 const { execSync } = require("child_process");
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { JSDOM } = require("jsdom");
@@ -43,6 +44,132 @@ function htmlFiles(dir) {
     if (entry.isDirectory()) return htmlFiles(full);
     return entry.isFile() && entry.name.endsWith(".html") ? [full] : [];
   });
+}
+
+const CSP_META_SELECTOR = 'meta[http-equiv="Content-Security-Policy" i]';
+
+/**
+ * Everything the policy allows that is not an inline-script hash.
+ *
+ * `frame-ancestors` and `report-to` are not honoured in a meta tag, so they are
+ * absent by necessity; X-Frame-Options from nginx-security-headers.conf covers
+ * framing instead.
+ *
+ * `style-src 'unsafe-inline'`: react-snap bakes `style=` attributes into the
+ * prerendered markup and React sets inline styles of its own, so this one cannot
+ * be tightened without rewriting both.
+ *
+ * `object-src`/`frame-src 'none'` are free: there is no <iframe>, <object> or
+ * <embed> anywhere in src/, and /cv opens the PDF as a top-level navigation.
+ * Fonts are self-hosted through @fontsource/poppins, so `font-src 'self'`.
+ *
+ * The googletagmanager/google-analytics entries are what GA4 needs: gtag.js is
+ * fetched from googletagmanager (script-src), and it beacons to the analytics and
+ * doubleclick hosts (connect-src, img-src).
+ */
+const CSP_DIRECTIVES = [
+  "default-src 'self'",
+  // script-src is completed per file with that route's inline hashes.
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: https://www.googletagmanager.com https://*.google-analytics.com https://*.g.doubleclick.net",
+  "connect-src 'self' https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com https://*.g.doubleclick.net",
+  "font-src 'self'",
+  "object-src 'none'",
+  "frame-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+];
+
+const SCRIPT_SRC_HOSTS = ["'self'", "https://www.googletagmanager.com"];
+
+const sha256 = (text) =>
+  `'sha256-${crypto.createHash("sha256").update(text, "utf8").digest("base64")}'`;
+
+/**
+ * The hashes of a document's parser-inserted inline scripts, in document order:
+ * the theme bootstrap from index.html, plus that route's JSON-LD blocks.
+ *
+ * Only parser-inserted inline scripts are hash-checked, which is why React's
+ * client-side JSON-LD (created through the DOM, not the parser) needs no entry.
+ */
+function inlineScriptHashes(document) {
+  return Array.from(document.querySelectorAll("script:not([src])")).map(
+    (script) => sha256(script.textContent),
+  );
+}
+
+/**
+ * Deliver the CSP as a <meta http-equiv>, not an nginx header.
+ *
+ * Nothing in CI can see nginx headers — Lighthouse and the Playwright
+ * `prerendered` project both run against `vite preview` — so a header-only CSP
+ * would ship untested, and a single wrong directive is a blank production page.
+ * In the meta tag it is exercised by the `best-practices: minScore 1` Lighthouse
+ * gate and by tests/prerender/csp.spec.ts.
+ *
+ * Runs before stripDecorativeGrids so that function's INDEX_MAX_BYTES and
+ * ROUTE_MAX_BYTES guards measure the bytes actually shipped.
+ */
+function injectCsp() {
+  for (const file of htmlFiles(DIST)) {
+    const dom = new JSDOM(fs.readFileSync(file, "utf8"));
+    const { document } = dom.window;
+
+    const hashes = inlineScriptHashes(document);
+    if (hashes.length === 0) {
+      throw new Error(
+        `${file}: found no inline <script> to hash — the theme bootstrap in ` +
+          "index.html is the one script every route carries, so its absence means " +
+          "the policy below would block it",
+      );
+    }
+
+    const policy = [
+      CSP_DIRECTIVES[0],
+      `script-src ${[...SCRIPT_SRC_HOSTS, ...hashes].join(" ")}`,
+      ...CSP_DIRECTIVES.slice(1),
+    ].join("; ");
+
+    document.querySelectorAll(CSP_META_SELECTOR).forEach((el) => el.remove());
+
+    const meta = document.createElement("meta");
+    meta.setAttribute("http-equiv", "Content-Security-Policy");
+    meta.setAttribute("content", policy);
+    // First child of <head>: a meta CSP governs only what follows it, so anything
+    // ahead of it — the theme bootstrap included — would be unprotected.
+    document.head.insertBefore(meta, document.head.firstChild);
+
+    fs.writeFileSync(file, dom.serialize());
+
+    // Re-read rather than trust the in-memory tree: the hashes have to match the
+    // bytes the browser parses, and serialization is what decides those.
+    const written = new JSDOM(fs.readFileSync(file, "utf8")).window.document;
+    const writtenMeta = written.querySelector(CSP_META_SELECTOR);
+    if (!writtenMeta) {
+      throw new Error(`${file}: CSP meta tag did not survive serialization`);
+    }
+    if (written.head.firstElementChild !== writtenMeta) {
+      throw new Error(
+        `${file}: CSP meta tag is not the first element in <head>, so the tags ` +
+          "before it are outside the policy",
+      );
+    }
+
+    const writtenContent = writtenMeta.getAttribute("content");
+    const missing = inlineScriptHashes(written).filter(
+      (hash) => !writtenContent.includes(hash),
+    );
+    if (missing.length > 0) {
+      throw new Error(
+        `${file}: ${missing.length} inline script(s) are not covered by the ` +
+          `policy's hashes (${missing.join(", ")}) — they would be blocked`,
+      );
+    }
+
+    console.log(
+      `prerender: injected CSP into ${file} (${hashes.length} inline script hash(es))`,
+    );
+  }
 }
 
 /**
@@ -126,6 +253,7 @@ run({
   puppeteerArgs: ["--no-sandbox", "--disable-setuid-sandbox"],
   ...(puppeteerExecutablePath ? { puppeteerExecutablePath } : {}),
 })
+  .then(injectCsp)
   .then(stripDecorativeGrids)
   .catch((error) => {
     console.error(error);
