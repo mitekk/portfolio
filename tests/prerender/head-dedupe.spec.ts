@@ -158,6 +158,35 @@ test("/ has exactly one avatar preload link after hydration", async ({
 });
 
 /**
+ * Arms a `securitypolicyviolation` listener, so the navigation case below also
+ * stands in as the suite's only CSP coverage of *interaction*.
+ *
+ * tests/prerender/csp.spec.ts only ever calls `goto`, and every flow-driven spec
+ * lives in the `chromium` project against the dev server, where Vite injects no
+ * CSP meta at all. Without this, a violation reachable only by clicking would
+ * ship green — and "one wrong directive is a blank production page" is the whole
+ * reason the policy is delivered as a meta tag CI can see.
+ */
+async function watchCspViolations(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __cspViolations: string[] };
+    w.__cspViolations = [];
+    document.addEventListener("securitypolicyviolation", (event) => {
+      w.__cspViolations.push(
+        `${event.violatedDirective} blocked ${event.blockedURI}`,
+      );
+    });
+  });
+}
+
+const readCspViolations = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as unknown as { __cspViolations?: string[] }).__cspViolations ??
+      [],
+  );
+
+/**
  * The prerendered copies are removed once, at mount. Every later route change is
  * React swapping its own tags — so this is the case that would catch tags
  * accumulating per navigation rather than per page load, which the goto-based
@@ -167,6 +196,12 @@ test("client-side navigation does not accumulate head tags", async ({
   page,
 }) => {
   await watchHeadRemovals(page);
+  await watchCspViolations(page);
+  const consoleErrors: string[] = [];
+  page.on("console", (m) => {
+    if (m.type() === "error") consoleErrors.push(m.text());
+  });
+
   await page.goto("/theBuzz/about/");
   await waitForHydration(page);
 
@@ -182,6 +217,16 @@ test("client-side navigation does not accumulate head tags", async ({
   await page.getByRole("link", { name: "toolbox" }).click();
   await expect(page).toHaveURL(/\/theBuzz\/toolbox$/);
   await expectAllSingletons(page, "after navigating to toolbox");
+
+  // Toolbox renders the tiling chunk and a third JSON-LD block, so it is the
+  // route most likely to trip a directive that page-load-only coverage misses.
+  expect(
+    await readCspViolations(page),
+    "CSP violations during client-side navigation",
+  ).toEqual([]);
+  expect(consoleErrors, "console errors during client-side navigation").toEqual(
+    [],
+  );
 });
 
 test("the static tags index.html owns survive the dedupe", async ({ page }) => {

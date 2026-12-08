@@ -66,6 +66,21 @@ const CSP_META_SELECTOR = 'meta[http-equiv="Content-Security-Policy" i]';
  * The googletagmanager/google-analytics entries are what GA4 needs: gtag.js is
  * fetched from googletagmanager (script-src), and it beacons to the analytics and
  * doubleclick hosts (connect-src, img-src).
+ *
+ * Two standing constraints this policy creates, both outside the repo:
+ *
+ * 1. Cloudflare features that rewrite HTML or inject scripts must stay OFF for
+ *    this zone. Rocket Loader is the dangerous one — it rewrites every <script>
+ *    tag, which invalidates every hash below at once and blanks the site. Bot
+ *    Fight Mode / JavaScript Detections inject an inline script whose body
+ *    carries a per-request ray id, so no hash can ever cover it. Mirage and
+ *    Polish rewrite <img> and may add a loader. None of these is visible to CI.
+ *
+ * 2. `frame-src 'none'` assumes GA4 never needs a frame. If Google Signals or
+ *    Google Ads linking is switched on for the measurement ID, gtag.js creates a
+ *    cross-domain sync <iframe> to td.doubleclick.net, which this blocks — and
+ *    tests/prerender/csp.spec.ts will fail for a reason that lives in the GA
+ *    admin console, not in this repo.
  */
 const CSP_DIRECTIVES = [
   "default-src 'self'",
@@ -141,23 +156,46 @@ function injectCsp() {
 
     fs.writeFileSync(file, dom.serialize());
 
-    // Re-read rather than trust the in-memory tree: the hashes have to match the
-    // bytes the browser parses, and serialization is what decides those.
-    const written = new JSDOM(fs.readFileSync(file, "utf8")).window.document;
-    const writtenMeta = written.querySelector(CSP_META_SELECTOR);
-    if (!writtenMeta) {
-      throw new Error(`${file}: CSP meta tag did not survive serialization`);
+    console.log(
+      `prerender: injected CSP into ${file} (${hashes.length} inline script hash(es))`,
+    );
+  }
+}
+
+/**
+ * Re-read every emitted file and check the policy against the bytes on disk.
+ *
+ * Runs LAST in the chain, after stripDecorativeGrids has re-parsed and
+ * re-serialized five of the seven files through JSDOM. Verifying inside
+ * injectCsp would only prove what injectCsp itself wrote, and the deploy path
+ * is `Dockerfile` -> `npm run build` with no Playwright anywhere in it — so if
+ * a later pass ever mangles a script's bytes, this is the only thing between
+ * that and a production page whose theme bootstrap is blocked by its own CSP.
+ */
+function verifyCsp() {
+  for (const file of htmlFiles(DIST)) {
+    const document = new JSDOM(fs.readFileSync(file, "utf8")).window.document;
+
+    const meta = document.querySelector(CSP_META_SELECTOR);
+    if (!meta) {
+      throw new Error(`${file}: has no Content-Security-Policy meta tag`);
     }
-    if (written.head.firstElementChild !== writtenMeta) {
+    // A meta CSP governs only what follows it, so anything ahead of it — the
+    // theme bootstrap included — would be outside the policy.
+    if (document.head.firstElementChild !== meta) {
       throw new Error(
         `${file}: CSP meta tag is not the first element in <head>, so the tags ` +
           "before it are outside the policy",
       );
     }
 
-    const writtenContent = writtenMeta.getAttribute("content");
-    const missing = inlineScriptHashes(written).filter(
-      (hash) => !writtenContent.includes(hash),
+    const content = meta.getAttribute("content");
+    if (!content.includes("script-src ")) {
+      throw new Error(`${file}: CSP meta tag carries no script-src`);
+    }
+
+    const missing = inlineScriptHashes(document).filter(
+      (hash) => !content.includes(hash),
     );
     if (missing.length > 0) {
       throw new Error(
@@ -166,9 +204,7 @@ function injectCsp() {
       );
     }
 
-    console.log(
-      `prerender: injected CSP into ${file} (${hashes.length} inline script hash(es))`,
-    );
+    console.log(`prerender: verified CSP for ${file}`);
   }
 }
 
@@ -255,6 +291,8 @@ run({
 })
   .then(injectCsp)
   .then(stripDecorativeGrids)
+  // Last: it checks the bytes that actually ship, after every pass above.
+  .then(verifyCsp)
   .catch((error) => {
     console.error(error);
     process.exit(1);

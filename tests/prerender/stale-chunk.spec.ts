@@ -49,4 +49,19 @@ test("a chunk that 404s twice leaves the prerendered page up instead of reloadin
   expect(documents).toBe(2);
   // Readable content is a better degradation than the blank page mounting would give.
   await expect(page.locator("h1.intro-root")).toHaveCount(1);
+
+  /**
+   * The prerendered <head> must survive this path too, and this is the only test
+   * that can see it.
+   *
+   * `removePrerenderedHeadTags()` is called inside `mount()` precisely so that it
+   * never runs when React does not render — which is exactly this case. Moved to
+   * module scope it would still pass every other spec, and a returning visitor on
+   * a stale document would be left reading the prerendered page with no title, no
+   * description and no canonical: strictly worse than before the dedupe existed.
+   */
+  expect(await page.title()).toMatch(/Mitya Kurs/);
+  await expect(page.locator('head meta[name="description"]')).toHaveCount(1);
+  await expect(page.locator('head link[rel="canonical"]')).toHaveCount(1);
+  await expect(page.locator('head meta[property="og:image"]')).toHaveCount(1);
 });

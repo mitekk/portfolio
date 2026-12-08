@@ -101,10 +101,42 @@ test("GA loads under the policy once the visitor interacts", async ({
 }) => {
   const collected = collect(page);
 
+  // A script-src block happens before the network request, so the request event
+  // firing at all is itself evidence the policy allowed googletagmanager.
   const gtagRequests: string[] = [];
+  const gtagStatuses: number[] = [];
+  // connect-src is only exercised once gtag.js beacons to google-analytics.com.
+  // Nothing else in the suite covers that host list.
+  const collectStatuses: number[] = [];
+  /**
+   * Separating "this machine has no internet" from "the policy blocked it" takes
+   * care, because both surface as `requestfailed`. Measured in Chrome 153: a
+   * script-src block reports `errorText: "csp"` (and the request event still
+   * fires, so a request count proves nothing), while a dead network reports
+   * `net::ERR_NAME_NOT_RESOLVED` and friends. Only the latter may skip — see
+   * CONNECTIVITY_ERRORS. Anything else, `csp` included, must reach the
+   * assertions.
+   */
+  const requestFailures: string[] = [];
   page.on("request", (request) => {
     if (request.url().includes("googletagmanager.com")) {
       gtagRequests.push(request.url());
+    }
+  });
+  page.on("requestfailed", (request) => {
+    if (
+      request.url().includes("googletagmanager.com") ||
+      request.url().includes("google-analytics.com")
+    ) {
+      requestFailures.push(request.failure()?.errorText ?? "unknown");
+    }
+  });
+  page.on("response", (response) => {
+    if (response.url().includes("googletagmanager.com/gtag/js")) {
+      gtagStatuses.push(response.status());
+    }
+    if (response.url().includes("/g/collect")) {
+      collectStatuses.push(response.status());
     }
   });
 
@@ -116,14 +148,68 @@ test("GA loads under the policy once the visitor interacts", async ({
   await page.mouse.down();
   await page.mouse.up();
 
+  // GA must at least have been attempted, or nothing below means anything.
   await expect
-    .poll(() => gtagRequests.length, { timeout: 15000 })
+    .poll(() => gtagRequests.length, {
+      timeout: 15000,
+      message: "gtag.js was never even requested",
+    })
     .toBeGreaterThan(0);
 
-  // The script must actually run, not merely be requested: gtag is what GA4 needs.
+  /**
+   * The policy gate, and it runs unconditionally — before any skip.
+   *
+   * This is the assertion that fails when script-src or connect-src is wrong.
+   * It must come first because a CSP block also raises `requestfailed`, so a
+   * skip evaluated earlier would quietly swallow exactly what we are testing.
+   */
+  expect(await readViolations(page), "CSP violations while loading GA").toEqual(
+    [],
+  );
+
+  // Only now may connectivity excuse the rest. Nothing here can mask a policy
+  // error, because the policy has already been asserted clean above.
+  const CONNECTIVITY_ERRORS =
+    /ERR_NAME_NOT_RESOLVED|ERR_INTERNET_DISCONNECTED|ERR_CONNECTION_|ERR_TIMED_OUT|ERR_ADDRESS_UNREACHABLE|ERR_PROXY_/;
+  const offline = requestFailures.filter((e) => CONNECTIVITY_ERRORS.test(e));
+  test.skip(
+    offline.length > 0,
+    `cannot reach Google from this machine: ${offline[0]}`,
+  );
+
   await expect
-    .poll(() => page.evaluate(() => typeof window.gtag), { timeout: 15000 })
-    .toBe("function");
+    .poll(() => gtagStatuses, {
+      timeout: 15000,
+      message: `gtag.js never returned 200 (failures: ${requestFailures.join(", ") || "none"})`,
+    })
+    .toContain(200);
+
+  /**
+   * `typeof window.gtag === "function"` would NOT prove this: initAnalytics
+   * installs a dataLayer-pushing stub under that name at module evaluation,
+   * before gtag.js is requested, so the check held even if the script were
+   * blocked, 404ing or unreachable. `google_tag_manager` is created by the real
+   * script and by nothing else.
+   */
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            typeof (window as unknown as { google_tag_manager?: unknown })
+              .google_tag_manager,
+        ),
+      { timeout: 15000, message: "gtag.js did not execute" },
+    )
+    .toBe("object");
+
+  // The beacon's own 2xx/3xx is the proof connect-src permits the analytics host.
+  await expect
+    .poll(() => collectStatuses.filter((s) => s >= 200 && s < 400).length, {
+      timeout: 15000,
+      message: "no successful /g/collect beacon — check connect-src",
+    })
+    .toBeGreaterThan(0);
 
   const violations = await readViolations(page);
   expect(violations, "CSP violations after GA loaded").toEqual([]);

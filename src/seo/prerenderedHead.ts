@@ -41,11 +41,16 @@ export const PRERENDERED_HEAD_SELECTOR = [
  */
 export const removePrerenderedHeadTags = (): void => {
   // `document`, not `document.head`: the `head > ` prefix already scopes this, and
-  // an element-scoped query is the one thing that breaks. jsdom's selector engine
-  // returns zero matches for a prefix match (`[property^="og:"]`) when the query
-  // is rooted at an element, and one such selector zeroes the entire list — so
-  // `document.head.querySelectorAll(...)` removes nothing under vitest while
-  // working fine in a browser. Rooting at the document behaves the same in both.
+  // an element-rooted query is the one thing that breaks.
+  //
+  // jsdom's selector engine needs BOTH a descendant combinator and a prefix match
+  // to go wrong — `head > meta[property^="og:"]` returns 0 from `document.head`
+  // while plain `meta[property^="og:"]` returns 1, so prefix selectors are not
+  // broken in general. One such selector then zeroes the entire comma-joined list,
+  // which is why `document.head.querySelectorAll(SELECTOR)` removed nothing at all
+  // under vitest while working fine in a browser. Rooting at the document behaves
+  // identically in both, and `head > ` cannot escape <head>: a document has exactly
+  // one head element.
   document
     .querySelectorAll(PRERENDERED_HEAD_SELECTOR)
     .forEach((el) => el.remove());
