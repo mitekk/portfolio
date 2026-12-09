@@ -27,9 +27,24 @@ for (const viewport of viewports) {
 
         const link = page.locator("a.skip-link");
         await expect(link).toBeFocused();
-        // Hidden by a clip rect until focused — and visible the moment it is, or a
-        // sighted keyboard user cannot tell where focus went.
-        await expect(link).toBeVisible();
+
+        // Measure the box, don't ask toBeVisible(): Playwright calls an element
+        // visible when it has a non-empty box and is not visibility:hidden, and it
+        // ignores `clip`. The unfocused link is 1x1 with clip: rect(0,0,0,0), which
+        // is a non-empty box — so toBeVisible() passed whether or not the :focus
+        // rule existed, and nothing checked that a sighted keyboard user can
+        // actually see where focus went.
+        const box = await link.boundingBox();
+        expect(box, "the focused skip link has no box at all").not.toBeNull();
+        expect(
+          box!.width,
+          "the focused skip link is still clipped to a sliver",
+        ).toBeGreaterThan(60);
+        expect(
+          box!.height,
+          "the focused skip link is still clipped to a sliver",
+        ).toBeGreaterThan(20);
+
         await expect(link).toHaveAttribute("href", "#main-content");
 
         await page.keyboard.press("Enter");

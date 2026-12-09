@@ -24,7 +24,7 @@ type Collected = {
   pageErrors: string[];
 };
 
-function collect(page: Page): Collected {
+async function collect(page: Page): Promise<Collected> {
   const collected: Collected = {
     violations: [],
     consoleErrors: [],
@@ -33,7 +33,10 @@ function collect(page: Page): Collected {
 
   // The event fires in the page for every blocked resource, which is the signal
   // that survives even when a console message is throttled or deduplicated.
-  page.addInitScript(() => {
+  // Awaited, not fire-and-forget: Chromium's bootstrap-script update round-trips
+  // to the browser, so an un-awaited call can lose the race with page.goto() and
+  // leave the listener absent for the very document under test.
+  await page.addInitScript(() => {
     (window as unknown as { __cspViolations: string[] }).__cspViolations = [];
     document.addEventListener("securitypolicyviolation", (event) => {
       (window as unknown as { __cspViolations: string[] }).__cspViolations.push(
@@ -54,18 +57,26 @@ function collect(page: Page): Collected {
 }
 
 async function readViolations(page: Page): Promise<string[]> {
-  return page.evaluate(
-    () =>
-      (window as unknown as { __cspViolations?: string[] }).__cspViolations ??
-      [],
+  const found = await page.evaluate(
+    () => (window as unknown as { __cspViolations?: string[] }).__cspViolations,
   );
+  // `?? []` here would be the bug this helper exists to prevent: an absent array
+  // means the init script never ran, and reporting that as "no violations" is how
+  // a CSP test passes on the failure it was written to catch.
+  if (!Array.isArray(found)) {
+    throw new Error(
+      "the securitypolicyviolation listener was never installed, so this page " +
+        "proves nothing about the policy",
+    );
+  }
+  return found;
 }
 
 for (const path of ROUTES) {
   test(`${path} declares a CSP and loads without violating it`, async ({
     page,
   }) => {
-    const collected = collect(page);
+    const collected = await collect(page);
 
     await page.goto(path);
 
@@ -99,7 +110,7 @@ for (const path of ROUTES) {
 test("GA loads under the policy once the visitor interacts", async ({
   page,
 }) => {
-  const collected = collect(page);
+  const collected = await collect(page);
 
   // A script-src block happens before the network request, so the request event
   // firing at all is itself evidence the policy allowed googletagmanager.
