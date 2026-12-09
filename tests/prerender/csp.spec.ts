@@ -88,9 +88,23 @@ for (const path of ROUTES) {
     const policy = (await meta.getAttribute("content")) ?? "";
     expect(policy).toContain("script-src ");
     expect(policy).toContain("'sha256-");
-    expect(policy).toContain("default-src 'self'");
     expect(policy).toContain("object-src 'none'");
     expect(policy).toContain("base-uri 'none'");
+
+    /**
+     * default-src is the fallback for every fetch directive the policy does not
+     * name — media-src, worker-src, child-src, prefetch-src. 'self' silently
+     * allows all of them; 'none' denies them, so a resource type nobody thought
+     * about is refused rather than permitted.
+     *
+     * manifest-src is the catch: it falls back to default-src too, and
+     * index.html links /site.webmanifest. Under a bare default-src 'none' the
+     * manifest is blocked, which costs the site its PWA metadata and shows up
+     * nowhere a page-load test would notice. These two assertions belong
+     * together — the second is the price of the first.
+     */
+    expect(policy).toContain("default-src 'none'");
+    expect(policy).toContain("manifest-src 'self'");
 
     // Let the app boot and settle, so React's own render is inside the window.
     await page.waitForLoadState("networkidle");

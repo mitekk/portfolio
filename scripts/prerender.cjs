@@ -57,7 +57,22 @@ const CSP_META_SELECTOR = 'meta[http-equiv="Content-Security-Policy" i]';
  *
  * `style-src 'unsafe-inline'`: react-snap bakes `style=` attributes into the
  * prerendered markup and React sets inline styles of its own, so this one cannot
- * be tightened without rewriting both.
+ * be tightened without rewriting both. Splitting it into `style-src-elem 'self'`
+ * plus `style-src-attr 'unsafe-inline'` was measured and rejected: the baked
+ * attributes are load-bearing (the layout container's max-width, the skip link's
+ * clip-rect hidden state, the scroll-to-top button's fixed position), and Safari
+ * only fully supports style-src-elem from 26.2, so older versions would fall back
+ * to style-src and block them.
+ *
+ * `default-src 'none'`, not `'self'`: default-src is the fallback for every fetch
+ * directive this policy does not name, so `'self'` quietly permits media-src,
+ * worker-src, child-src and prefetch-src. `'none'` refuses them, which is correct
+ * — there is no <audio>, <video>, Worker or service worker in src/.
+ *
+ * `manifest-src 'self'` is the price of that: it falls back to default-src too,
+ * and index.html links /site.webmanifest, so a bare `default-src 'none'` blocks
+ * the manifest. verifyCsp() asserts the pairing, because the failure is invisible
+ * on a normal page load.
  *
  * `object-src`/`frame-src 'none'` are free: there is no <iframe>, <object> or
  * <embed> anywhere in src/, and /cv opens the PDF as a top-level navigation.
@@ -93,9 +108,10 @@ const CSP_META_SELECTOR = 'meta[http-equiv="Content-Security-Policy" i]';
  *    admin console, not in this repo.
  */
 const CSP_DIRECTIVES = [
-  "default-src 'self'",
+  "default-src 'none'",
   // script-src is completed per file with that route's inline hashes.
   "style-src 'self' 'unsafe-inline'",
+  "manifest-src 'self'",
   "img-src 'self' data: https://www.googletagmanager.com https://*.google-analytics.com https://*.g.doubleclick.net",
   "connect-src 'self' https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com https://*.g.doubleclick.net https://cloudflareinsights.com",
   "font-src 'self'",
@@ -254,6 +270,24 @@ function verifyCsp() {
     const content = meta.getAttribute("content");
     if (!content.includes("script-src ")) {
       throw new Error(`${file}: CSP meta tag carries no script-src`);
+    }
+
+    /**
+     * The one directive `default-src 'none'` breaks that no page-load test can
+     * see. Chrome fetches the manifest lazily and off the critical path, so a
+     * blocked /site.webmanifest raises no console error, fails no assertion and
+     * costs the site its PWA metadata in silence. Asserted here, where the HTML
+     * and the policy are both in hand.
+     */
+    if (
+      content.includes("default-src 'none'") &&
+      document.querySelector('link[rel~="manifest"]') &&
+      !content.includes("manifest-src ")
+    ) {
+      throw new Error(
+        `${file}: links a web manifest, but the policy pairs default-src 'none' ` +
+          "with no manifest-src — the manifest would be blocked silently",
+      );
     }
 
     const missing = inlineScriptHashes(document).filter(
