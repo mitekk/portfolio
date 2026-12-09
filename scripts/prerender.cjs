@@ -165,9 +165,28 @@ function injectCsp() {
     const meta = document.createElement("meta");
     meta.setAttribute("http-equiv", "Content-Security-Policy");
     meta.setAttribute("content", policy);
-    // First child of <head>: a meta CSP governs only what follows it, so anything
-    // ahead of it — the theme bootstrap included — would be unprotected.
-    document.head.insertBefore(meta, document.head.firstChild);
+
+    // Immediately AFTER <meta charset>, and before everything else.
+    //
+    // A meta CSP governs only what follows it, so it has to precede every script,
+    // link and style — but it must NOT precede the charset declaration. HTML's
+    // encoding prescan only reads the first 1024 bytes, and this policy is ~750
+    // bytes of them; inserting it first pushed the charset declaration to byte 868
+    // on the longest route, leaving ~156 bytes of headroom. Each further
+    // inline-script hash costs 54 bytes and each allowlisted host 25-40, so a
+    // couple of additions would have pushed charset out of the window, and the
+    // document would be decoded as windows-1252 — mojibake in the <title> and
+    // og:description em dashes, which begin at byte ~1743 and so are never seen by
+    // the prescan. Keeping charset first makes the policy's length irrelevant.
+    //
+    // Safe, because <meta charset> neither executes nor fetches anything: the
+    // icons, manifest and theme bootstrap all still follow the policy.
+    const charsetMeta = document.head.querySelector("meta[charset]");
+    if (charsetMeta) {
+      charsetMeta.after(meta);
+    } else {
+      document.head.insertBefore(meta, document.head.firstChild);
+    }
 
     fs.writeFileSync(file, dom.serialize());
 
@@ -187,20 +206,48 @@ function injectCsp() {
  * a later pass ever mangles a script's bytes, this is the only thing between
  * that and a production page whose theme bootstrap is blocked by its own CSP.
  */
+// The encoding prescan reads only the first 1024 bytes. Fail well short of that:
+// the margin has to absorb a few more hashes or hosts without anyone re-measuring.
+const CHARSET_PRESCAN_LIMIT = 1024;
+const CHARSET_SAFE_LIMIT = 512;
+
 function verifyCsp() {
   for (const file of htmlFiles(DIST)) {
-    const document = new JSDOM(fs.readFileSync(file, "utf8")).window.document;
+    const html = fs.readFileSync(file, "utf8");
+    const document = new JSDOM(html).window.document;
 
     const meta = document.querySelector(CSP_META_SELECTOR);
     if (!meta) {
       throw new Error(`${file}: has no Content-Security-Policy meta tag`);
     }
-    // A meta CSP governs only what follows it, so anything ahead of it — the
-    // theme bootstrap included — would be outside the policy.
-    if (document.head.firstElementChild !== meta) {
+
+    // A meta CSP governs only what follows it, so nothing that executes or
+    // fetches may precede it. <meta charset> is the one permitted exception, and
+    // it has to come first — see the comment at the insertion point.
+    const head = [...document.head.children];
+    const cspIndex = head.indexOf(meta);
+    const offenders = head
+      .slice(0, cspIndex)
+      .filter((el) => !el.hasAttribute("charset"));
+    if (offenders.length > 0) {
       throw new Error(
-        `${file}: CSP meta tag is not the first element in <head>, so the tags ` +
-          "before it are outside the policy",
+        `${file}: ${offenders.length} element(s) precede the CSP meta tag and are ` +
+          `outside the policy: ${offenders.map((el) => el.outerHTML.slice(0, 60)).join(", ")}`,
+      );
+    }
+
+    // The policy is ~750 bytes and sits in <head>, so it is the one thing likely
+    // to push the charset declaration out of the prescan window. Past that, the
+    // page is decoded as windows-1252 and every non-ASCII character in the title
+    // and share text turns to mojibake — silently, and invisibly to Lighthouse on
+    // the routes it does not score.
+    const charsetEnd = html.indexOf(">", html.indexOf("charset")) + 1;
+    const charsetBytes = Buffer.byteLength(html.slice(0, charsetEnd), "utf8");
+    if (charsetEnd === 0 || charsetBytes > CHARSET_SAFE_LIMIT) {
+      throw new Error(
+        `${file}: the charset declaration ends at byte ${charsetBytes}, past the ` +
+          `${CHARSET_SAFE_LIMIT}-byte budget (hard limit ${CHARSET_PRESCAN_LIMIT}: ` +
+          "the browser stops prescanning there and falls back to windows-1252)",
       );
     }
 
