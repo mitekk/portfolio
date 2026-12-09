@@ -1,7 +1,7 @@
 /**
  * One-off, author-time generator for the social share cards.
  *
- * Renders 1200x630 branded cards (og-image.png + cv-og.png) to /public using the
+ * Renders 2400x1260 branded cards (og-image.png + cv-og.png) to /public using the
  * puppeteer/Chrome already pulled in by react-snap. NOT part of the deploy build, so
  * CI/Docker stay Chrome-free. Re-run manually after editing the design or the avatar:
  *
@@ -51,11 +51,10 @@ const fontFaces = [400, 500, 600, 700].map(fontFace).join("");
 // Brand tokens mirrored from src/index.css (light theme).
 const SURFACE = "#f3f1e9";
 const TEXT = "#333332";
-const MUTED = "#7c7a73";
 const ACCENT = "#646cff";
 const SURROUND = "#4c4b4c";
 
-function card({ eyebrow, title, subtitle, tags }) {
+function card({ eyebrow, title, subtitle }) {
   return `<!doctype html><html><head><meta charset="utf-8" />
   <style>
     ${fontFaces}
@@ -88,21 +87,13 @@ function card({ eyebrow, title, subtitle, tags }) {
     }
     .col { display: flex; flex-direction: column; min-width: 0; }
     .eyebrow {
-      font-size: 30px; font-weight: 600; letter-spacing: 6px;
-      text-transform: uppercase; color: ${ACCENT}; margin-bottom: 18px;
+      font-size: 44px; font-weight: 600; letter-spacing: 6px;
+      text-transform: uppercase; color: ${ACCENT}; margin-bottom: 20px;
     }
     .title { font-size: 92px; font-weight: 700; line-height: 1.02; }
     .subtitle {
-      font-size: 44px; font-weight: 500; color: ${SURROUND};
-      margin-top: 14px;
-    }
-    .tags {
-      font-size: 30px; font-weight: 500; color: ${MUTED};
-      margin-top: 34px; letter-spacing: 1px;
-    }
-    .url {
-      font-size: 30px; font-weight: 600; color: ${ACCENT};
-      margin-top: 40px;
+      font-size: 52px; font-weight: 500; color: ${SURROUND};
+      margin-top: 18px;
     }
   </style></head>
   <body>
@@ -111,8 +102,6 @@ function card({ eyebrow, title, subtitle, tags }) {
       ${eyebrow ? `<div class="eyebrow">${eyebrow}</div>` : ""}
       <div class="title">${title}</div>
       <div class="subtitle">${subtitle}</div>
-      ${tags ? `<div class="tags">${tags}</div>` : ""}
-      <div class="url">profile.mitya.dev</div>
     </div>
   </body></html>`;
 }
@@ -123,7 +112,6 @@ const cards = [
     html: card({
       title: "Mitya Kurs",
       subtitle: "Senior Engineering Leader & Hands-On Builder",
-      tags: "React · Node.js · AWS · AI",
     }),
   },
   {
@@ -132,7 +120,6 @@ const cards = [
       eyebrow: "Curriculum Vitae",
       title: "Mitya Kurs",
       subtitle: "Senior Engineering Leader",
-      tags: "14 years shipping production systems",
     }),
   },
 ];
@@ -145,7 +132,7 @@ const cards = [
     args: ["--no-sandbox", "--disable-setuid-sandbox"],
   });
   const page = await browser.newPage();
-  await page.setViewport({ width: 1200, height: 630, deviceScaleFactor: 1 });
+  await page.setViewport({ width: 1200, height: 630, deviceScaleFactor: 2 });
 
   for (const { file, html } of cards) {
     await page.setContent(html, { waitUntil: "load" });
