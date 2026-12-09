@@ -70,11 +70,21 @@ const CSP_META_SELECTOR = 'meta[http-equiv="Content-Security-Policy" i]';
  * Two standing constraints this policy creates, both outside the repo:
  *
  * 1. Cloudflare features that rewrite HTML or inject scripts must stay OFF for
- *    this zone. Rocket Loader is the dangerous one — it rewrites every <script>
- *    tag, which invalidates every hash below at once and blanks the site. Bot
- *    Fight Mode / JavaScript Detections inject an inline script whose body
- *    carries a per-request ray id, so no hash can ever cover it. Mirage and
- *    Polish rewrite <img> and may add a loader. None of these is visible to CI.
+ *    this zone, or be allowlisted here. Rocket Loader is the dangerous one — it
+ *    rewrites every <script> tag, which invalidates every hash below at once and
+ *    blanks the site. Bot Fight Mode / JavaScript Detections inject an inline
+ *    script whose body carries a per-request ray id, so no hash can ever cover
+ *    it. Mirage and Polish rewrite <img> and may add a loader.
+ *
+ *    Web Analytics is the one that is ON (auto_install), and it is why
+ *    static.cloudflareinsights.com is in SCRIPT_SRC_HOSTS and
+ *    cloudflareinsights.com is in connect-src: the edge injects its beacon into
+ *    every response, and the first CSP shipped without those hosts blocked it on
+ *    every route in production.
+ *
+ *    None of this is visible to CI — the injection happens at the edge, so
+ *    `vite preview` and the container never see it. A CSP change wants a browser
+ *    pass against the deployed site, not just a green suite.
  *
  * 2. `frame-src 'none'` assumes GA4 never needs a frame. If Google Signals or
  *    Google Ads linking is switched on for the measurement ID, gtag.js creates a
@@ -87,7 +97,7 @@ const CSP_DIRECTIVES = [
   // script-src is completed per file with that route's inline hashes.
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: https://www.googletagmanager.com https://*.google-analytics.com https://*.g.doubleclick.net",
-  "connect-src 'self' https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com https://*.g.doubleclick.net",
+  "connect-src 'self' https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com https://*.g.doubleclick.net https://cloudflareinsights.com",
   "font-src 'self'",
   "object-src 'none'",
   "frame-src 'none'",
@@ -95,7 +105,12 @@ const CSP_DIRECTIVES = [
   "form-action 'none'",
 ];
 
-const SCRIPT_SRC_HOSTS = ["'self'", "https://www.googletagmanager.com"];
+const SCRIPT_SRC_HOSTS = [
+  "'self'",
+  "https://www.googletagmanager.com",
+  // Cloudflare Web Analytics, injected at the edge by auto_install.
+  "https://static.cloudflareinsights.com",
+];
 
 const sha256 = (text) =>
   `'sha256-${crypto.createHash("sha256").update(text, "utf8").digest("base64")}'`;
